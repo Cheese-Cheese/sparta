@@ -32,7 +32,5 @@ services:
     envVars:
       - key: NEXT_PUBLIC_BACKEND_URL
         value: "https://sparta-1l4n.onrender.com"
-      - key: NEXT_PUBLIC_GEMINI_API_KEY
-        sync: false
       - key: DEEPGRAM_API_KEY
         sync: false

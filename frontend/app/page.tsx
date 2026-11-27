@@ -5,7 +5,6 @@ import {
   useRef,
   useCallback,
   useEffect,
-  useMemo,
   DragEvent,
   ChangeEvent,
 } from "react";
@@ -21,28 +20,23 @@ import {
   Mic,
   CheckCircle,
   Clock,
-  MicOff,
-  PhoneOff,
-  Activity,
   Wrench,
-  CheckCircle2,
-  Copy,
   RefreshCcw,
   ArrowUpRight,
 } from "lucide-react";
-import { prepare, layout } from '@chenglou/pretext';
 import axios from "axios";
 import ThemeToggle from "./components/ThemeToggle";
 import SpartaLogo from "./components/SpartaLogo";
 import TypewriterHeading from "./components/TypewriterHeading";
 import TypewriterText from "./components/TypewriterText";
 import EvidenceNotice, { type EvidenceCheck, type RepositoryCoverage } from "./components/EvidenceNotice";
-import { useSpeechRecorder } from "./hooks/useSpeechRecorder";
+import RebuildModal from "./components/RebuildModal";
+import { saveUploadedResumeFile, clearUploadedResumeFile } from "./lib/resume-storage";
 
 // ─────────────────────────────────────────────────
 // Types
 // ─────────────────────────────────────────────────
-type AppState = "idle" | "processing" | "done" | "error" | "interview" | "rebuild";
+type AppState = "idle" | "processing" | "done" | "error" | "rebuild";
 
 interface SectionData {
   score: number;
@@ -446,17 +440,14 @@ function RoastDashboard({
   roastData,
   uploadedFile,
   onReset,
-  onInterviewStart,
   setAppState,
 }: {
   roastData: RoastData;
   uploadedFile: File | null;
   onReset: () => void;
-  onInterviewStart: () => void;
-  setAppState: (state: any) => void;
+  setAppState: (state: AppState) => void;
 }) {
   const [cardsVisible, setCardsVisible] = useState(false);
-  const [rippling, setRippling] = useState(false);
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
 
   useEffect(() => {
@@ -470,14 +461,6 @@ function RoastDashboard({
     const t = setTimeout(() => setCardsVisible(true), 200);
     return () => clearTimeout(t);
   }, []);
-
-  const handleVoice = useCallback(() => {
-    setRippling(true);
-    setTimeout(() => {
-      setRippling(false);
-      onInterviewStart();
-    }, 600);
-  }, [onInterviewStart]);
 
   return (
     <>
@@ -640,9 +623,10 @@ function RoastDashboard({
             >
               <div className="flex flex-col sm:flex-row items-center gap-4 mt-8 w-full">
                 <button
-                  onClick={() => {
+                  onClick={async () => {
                     sessionStorage.setItem("sparta_roast_data", JSON.stringify(roastData));
                     sessionStorage.setItem("sparta_resume_text", roastData.resume_text || "");
+                    await saveUploadedResumeFile(uploadedFile);
                     window.location.href = "/interrogation";
                   }}
                   className="flex-1 px-6 py-3.5 bg-surface hover:bg-tint border border-line hover:border-line text-brand font-bold rounded-none transition-all flex justify-center items-center gap-2"
@@ -672,440 +656,6 @@ function RoastDashboard({
     </>
   );
 }
-
-// ─────────────────────────────────────────────────
-// Voice Modal Simulator
-// ─────────────────────────────────────────────────
-const VoiceModal = ({
-  roastData,
-  onClose
-}: {
-  roastData: RoastData;
-  onClose: () => void
-}) => {
-  const [isMuted, setIsMuted] = useState(false);
-  const [transcript, setTranscript] = useState("");
-  const [containerHeight, setContainerHeight] = useState(0);
-  const transcriptRef = useRef<HTMLDivElement>(null);
-  const scrollRef = useRef<HTMLDivElement>(null);
-
-  const audioPlayer = useRef<HTMLAudioElement | null>(null);
-  const [userTranscript, setUserTranscript] = useState("");
-  const { start: startMicrophone, stop: finishRecording, isListening, isConnecting, isFinishing, error: microphoneError } = useSpeechRecorder(setUserTranscript);
-
-  const [chatHistory, setChatHistory] = useState<{type: string, text: string}[]>([]);
-  const [isAiSpeaking, setIsAiSpeaking] = useState(false);
-
-  // The first Attack Vector is our starting context
-  const attackContext = roastData.faang_attack_vectors?.[0];
-
-  const stopMicrophone = async () => {
-    const answer = await finishRecording();
-    if (answer) triggerAiResponse(answer);
-  };
-
-  const triggerAiResponse = async (userMessage: string) => {
-    setIsAiSpeaking(true);
-    setTranscript("");
-
-    try {
-      const res = await axios.post("/api/interrogation", {
-        message: userMessage,
-        history: chatHistory,
-        context: JSON.stringify(roastData),
-      });
-
-      // Safely extract the response directly matching FastAPI's {response: ...} structure
-      const replyText = res.data.response || res.data.reply || (typeof res.data === 'string' ? res.data : JSON.stringify(res.data));
-
-      const words = replyText.toString().split(" ");
-      let audioPlayed = false;
-
-      // -- FETCH TTS FROM DEEPGRAM AURA & SYNC TEXT TO AUDIO --
-      try {
-        const tokenRes = await fetch("/api/deepgram");
-        const tokenData = await tokenRes.json();
-        if (tokenData.key) {
-          const audioRes = await fetch("https://api.deepgram.com/v1/speak?model=aura-athena-en", {
-            method: "POST",
-            headers: {
-              "Authorization": `Token ${tokenData.key}`,
-              "Content-Type": "application/json"
-            },
-            body: JSON.stringify({ text: replyText.toString() })
-          });
-          const audioBlob = await audioRes.blob();
-          if (audioBlob && audioBlob.size > 100 && audioPlayer.current) {
-            const audioUrl = URL.createObjectURL(audioBlob);
-            try {
-              audioPlayer.current.pause();
-            } catch (e) {}
-
-            audioPlayer.current.src = audioUrl;
-
-            // Audio-synced text reveal handler
-            audioPlayer.current.ontimeupdate = () => {
-              if (audioPlayer.current && audioPlayer.current.duration > 0) {
-                const progress = audioPlayer.current.currentTime / audioPlayer.current.duration;
-                const wordIndex = Math.min(words.length, Math.floor(progress * words.length) + 1);
-                setTranscript(words.slice(0, wordIndex).join(" "));
-              }
-            };
-
-            audioPlayer.current.onended = () => {
-              setTranscript(replyText.toString());
-              setIsAiSpeaking(false);
-              setChatHistory((prev) => [
-                ...prev,
-                { type: "user", text: userMessage },
-                { type: "model", text: replyText.toString() }
-              ]);
-            };
-
-            try {
-              await audioPlayer.current.play();
-              audioPlayed = true;
-            } catch (playErr: any) {
-              if (playErr.name !== "AbortError") {
-                console.warn("Audio playback interrupted:", playErr);
-              }
-            }
-          }
-        }
-      } catch (err) {
-        console.error("TTS Error:", err);
-      }
-
-      // Fallback typewriter interval if audio isn't supported or fails
-      if (!audioPlayed) {
-        let currentText = "";
-        let i = 0;
-        const interval = setInterval(() => {
-          if (i < words.length) {
-            currentText += (i > 0 ? " " : "") + words[i];
-            setTranscript(currentText);
-            i++;
-          } else {
-            clearInterval(interval);
-            setIsAiSpeaking(false);
-            setChatHistory((prev) => [
-              ...prev,
-              { type: "user", text: userMessage },
-              { type: "model", text: replyText.toString() }
-            ]);
-          }
-        }, 150);
-      }
-
-    } catch (e) {
-      console.error(e);
-      const detail = axios.isAxiosError(e) ? e.response?.data?.error : undefined;
-      setTranscript(typeof detail === "string" ? detail : "SYS_ERR: Connection lost to S.P.A.R.T.A. main node. Ensure the backend is running.");
-      setIsAiSpeaking(false);
-    }
-  };
-
-  useEffect(() => {
-    if (attackContext) {
-      const initPrompt = `Start the interrogation using this context: the user claimed "${attackContext.trigger_claim}". Your objective is to brutally question them on this: "${attackContext.attack_question}". Ask the first question.`;
-      triggerAiResponse(initPrompt);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (scrollRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-    }
-  }, [transcript, userTranscript]);
-
-  return (
-    <motion.div
-      initial={{ opacity: 0, y: 20 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, y: 20 }}
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-overlay "
-    >
-      <div className="w-full max-w-6xl bg-surface border border-line rounded-none shadow-none flex flex-col overflow-hidden h-[90vh]">
-
-        {/* Header */}
-        <div className="flex items-center justify-between p-6 border-b border-line bg-surface">
-          <div className="flex items-center gap-3">
-            <div className="relative flex items-center justify-center w-10 h-10 rounded-none bg-tint border border-line">
-              <Activity className="text-danger animate-pulse" size={18} />
-              {/* Outer pulsing ring */}
-              <div className="absolute inset-0 rounded-none border border-danger/20 hidden"></div>
-            </div>
-            <div>
-              <h2 className="text-ink font-bold tracking-wide uppercase text-sm">S.P.A.R.T.A. Engine</h2>
-              <p className="text-danger text-xs font-sans uppercase">Live Interrogation</p>
-            </div>
-          </div>
-          <div className="text-muted font-sans text-xs animate-pulse">
-            REC 00:00:14
-          </div>
-        </div>
-
-        {/* Main Body */}
-        <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
-
-          {/* Left: Context Panel */}
-          <div className="lg:w-1/3 border-b lg:border-b-0 lg:border-r border-line p-6 bg-tint flex flex-col gap-4">
-            <h3 className="text-xs font-bold text-muted uppercase tracking-wide mb-2">Current Attack Vector</h3>
-            <div className="bg-tint border border-line rounded-none p-4">
-              <p className="text-xs text-muted font-sans mb-2">Trigger Claim:</p>
-              <p className="text-sm text-copy">"{attackContext?.trigger_claim || 'Parsing resume...'}"</p>
-            </div>
-            <div className="bg-danger-soft border border-danger/20 rounded-none p-4">
-              <p className="text-xs text-danger font-sans mb-2">Objective:</p>
-              <p className="text-sm text-danger">Test depth of technical implementation. Do not accept high-level buzzwords.</p>
-            </div>
-          </div>
-
-          {/* Right: Transcript Window */}
-          <div className="flex-1 p-6 flex flex-col relative bg-surface min-w-0 min-h-0">
-            <div className="absolute inset-0 bg-gradient-to-b from-surface via-transparent to-transparent z-10 pointer-events-none h-24"></div>
-
-            <div ref={scrollRef} className="flex-1 overflow-y-auto pb-24 scrollbar-hide flex flex-col justify-start">
-              <AnimatePresence>
-                {userTranscript && (
-                  <motion.div
-                    initial={{ opacity: 0, y: 10 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, y: -10 }}
-                    className="flex items-start gap-4 mb-8 self-end"
-                  >
-                    <div className="text-xl text-muted font-medium leading-relaxed max-w-2xl text-right">
-                      {userTranscript}
-                      {isListening && <span className="inline-block w-2 h-5 bg-muted ml-2 animate-pulse"></span>}
-                    </div>
-                    <div className="w-8 h-8 rounded-none bg-tint border border-line text-muted flex items-center justify-center font-bold text-xs flex-shrink-0">
-                      YOU
-                    </div>
-                  </motion.div>
-                )}
-              </AnimatePresence>
-
-              <div className="flex items-start gap-4 mb-6">
-                <div className="w-8 h-8 rounded-none bg-surface text-ink flex items-center justify-center font-bold text-xs flex-shrink-0">
-                  AI
-                </div>
-                {/* PRETEXT DRIVEN CONTAINER */}
-                <div
-                  className="text-2xl text-ink font-light leading-relaxed max-w-2xl"
-                  style={{ minHeight: containerHeight > 0 ? `${containerHeight}px` : 'auto' }}
-                >
-                  {transcript}
-                  <span className="inline-block w-2 h-6 bg-danger ml-2 animate-pulse"></span>
-                </div>
-              </div>
-            </div>
-          </div>
-
-        </div>
-
-        {/* Footer Controls */}
-        {microphoneError && <p role="alert" className="mx-6 mb-3 border border-danger/30 bg-danger-soft p-3 text-sm text-danger">{microphoneError}</p>}
-        <p role="status" className="px-6 text-center text-xs text-muted">
-          {isConnecting ? "Connecting microphone…" : isFinishing ? "Finishing transcription…" : isListening ? "Microphone is recording. Speak, then stop to send your answer." : "Tap the microphone to speak."}
-        </p>
-        <div className="p-6 border-t border-line bg-surface flex items-center justify-center gap-4 relative">
-          <audio ref={audioPlayer} className="hidden" />
-
-          <button
-            onClick={isListening ? stopMicrophone : startMicrophone}
-            disabled={isConnecting || isFinishing}
-            aria-label={isConnecting ? "Connecting microphone" : isFinishing ? "Finishing transcription" : isListening ? "Stop recording and send answer" : "Start recording"}
-            className={`p-4 rounded-none transition-all duration-300 border ${
-              isListening
-                ? 'bg-danger-soft border-danger text-danger shadow-none animate-pulse'
-                : 'bg-tint border-line text-ink hover:bg-surface'
-            }`}
-          >
-            {isListening ? <MicOff size={20} /> : <Mic size={20} />}
-          </button>
-
-          <button
-            onClick={onClose}
-            className="px-8 py-4 bg-brand hover:bg-brand-hover text-on-brand font-bold rounded-none transition-colors flex items-center gap-2"
-          >
-            <PhoneOff size={18} />
-            End Interrogation
-          </button>
-        </div>
-      </div>
-    </motion.div>
-  );
-};
-
-const RebuildModal = ({ onClose, rawResumeText, uploadedFile }: { onClose: () => void, rawResumeText: string, uploadedFile: File | null }) => {
-  const [isGenerating, setIsGenerating] = useState(true);
-  const [diffs, setDiffs] = useState<{original: string, enhanced: string}[]>([]);
-  const [generationError, setGenerationError] = useState<string | null>(null);
-  const [selectedBullets, setSelectedBullets] = useState<boolean[]>([]);
-  const [isSaving, setIsSaving] = useState(false);
-  const [saveError, setSaveError] = useState<string | null>(null);
-  const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
-
-  const generateDiffs = async () => {
-    setIsGenerating(true);
-    setGenerationError(null);
-    setSaveError(null);
-    try {
-      if (!rawResumeText.trim()) {
-        throw new Error("Resume text is missing. Analyze your resume again before reconstruction.");
-      }
-      const res = await fetch("/api/rebuild", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ resumeText: rawResumeText, mode: "resume" }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(typeof data.error === "string" ? data.error : "Resume reconstruction failed. Please retry.");
-      }
-      if (!Array.isArray(data.bullets) || !data.bullets.length || data.bullets.some(
-        (bullet: {original?: unknown; enhanced?: unknown} | null) => !bullet ||
-          typeof bullet.original !== "string" || typeof bullet.enhanced !== "string"
-      )) {
-        throw new Error("The server returned an invalid resume rewrite. Please retry.");
-      }
-      setDiffs(data.bullets);
-      setSelectedBullets(data.bullets.map(() => true));
-    } catch (e) {
-      setDiffs([]);
-      setGenerationError(e instanceof Error ? e.message : "Resume reconstruction failed. Please retry.");
-    } finally {
-      setIsGenerating(false);
-    }
-  };
-
-  useEffect(() => {
-    generateDiffs();
-  }, []);
-
-  const handleCopy = (text: string, index: number) => {
-    navigator.clipboard.writeText(text);
-    setCopiedIndex(index);
-    setTimeout(() => setCopiedIndex(null), 2000);
-  };
-
-  const selectedTexts = diffs.filter((_, index) => selectedBullets[index]).map(diff => diff.enhanced.trim());
-  const needsReview = selectedTexts.some(text => !text || /🔴|\[(?:add|insert|verify|replace|your)\b/i.test(text));
-
-  const savePdfCopy = async () => {
-    if (!uploadedFile || !selectedTexts.length || needsReview) return;
-    setIsSaving(true);
-    setSaveError(null);
-    try {
-      const body = new FormData();
-      body.append("file", uploadedFile);
-      body.append("bullets", JSON.stringify(diffs.filter((_, index) => selectedBullets[index]).map(diff => ({ original: diff.original, enhanced: diff.enhanced.trim() }))));
-      const response = await fetch("/api/export-resume", { method: "POST", body });
-      if (!response.ok) {
-        const failure = await response.json();
-        throw new Error(failure.error || "Could not save the PDF. Please retry.");
-      }
-      const url = URL.createObjectURL(await response.blob());
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = `${uploadedFile.name.replace(/\.pdf$/i, "")}-reconstructed.pdf`;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-    } catch (error) {
-      setSaveError(error instanceof Error ? error.message : "Could not save the PDF. Please retry.");
-    } finally {
-      setIsSaving(false);
-    }
-  };
-
-  return (
-    <motion.div
-      initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 20 }}
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-overlay "
-    >
-      <div className="w-full max-w-4xl bg-surface border border-line rounded-xl shadow-none flex flex-col h-[85vh] overflow-hidden">
-        <div className="flex items-center justify-between p-6 border-b border-line bg-surface">
-          <div>
-            <h2 className="text-ink font-bold tracking-tight text-lg">Resume reconstruction</h2>
-            <p className="text-muted text-xs font-mono mt-1">Review, edit, and save your improvements</p>
-          </div>
-          <button type="button" onClick={onClose} aria-label="Close resume reconstruction" className="close-button inline-flex h-9 w-9 shrink-0 items-center justify-center text-muted hover:text-ink transition-colors">✕</button>
-        </div>
-
-        <div className="flex-1 p-6 overflow-y-auto bg-surface space-y-8">
-          {isGenerating ? (
-             <div className="h-full flex flex-col items-center justify-center gap-4 text-muted">
-                <Wrench className="animate-spin text-brand" size={24} />
-                <p className="animate-pulse font-sans text-sm">Preparing your resume suggestions…</p>
-             </div>
-          ) : generationError ? (
-            <p role="alert" className="text-sm text-danger">{generationError}</p>
-          ) : (
-            (diffs || []).map((diff, idx) => (
-              <div key={idx} className="flex flex-col gap-2">
-                {/* BEFORE block */}
-                <div className="p-4 bg-tint border border-line rounded-none">
-                  <span className="text-xs font-sans text-muted uppercase block mb-2">Original bullet</span>
-                  <p className="text-sm text-muted ">{diff.original}</p>
-                </div>
-
-                {/* AFTER block */}
-                <div className="p-5 pt-14 bg-surface border border-line border-l-4 border-l-secondary rounded-none relative group">
-                  <label className="flex items-center gap-2 text-xs font-sans text-brand uppercase mb-3">
-                    <input type="checkbox" checked={!!selectedBullets[idx]} disabled={isSaving}
-                      aria-label={`Include bullet ${idx + 1} in PDF`}
-                      onChange={event => setSelectedBullets(previous => previous.map((selected, index) => index === idx ? event.target.checked : selected))} />
-                    Include in PDF copy
-                  </label>
-                  <label className="block text-xs text-muted mb-2" htmlFor={`rewrite-${idx}`}>Edit and verify this bullet before saving</label>
-                  <textarea id={`rewrite-${idx}`} aria-label={`Edit reconstructed bullet ${idx + 1}`} value={diff.enhanced}
-                    disabled={isSaving} maxLength={5000} rows={4}
-                    onChange={event => setDiffs(previous => previous.map((item, index) => index === idx ? { ...item, enhanced: event.target.value } : item))}
-                    className="w-full rounded-none border border-line bg-surface p-3 text-sm text-copy focus:border-brand focus:outline-none" />
-                  {/* Pretext layout injection for smooth rendering */}
-                  <div className="text-sm text-copy font-sans leading-relaxed mt-4">
-                    {diff.enhanced.split(/(🔴\[.*?\])/g).map((part, partIndex) =>
-                      part.startsWith("🔴[") ? (
-                        <span key={partIndex} className="text-danger bg-danger-soft px-1 rounded-none">{part.slice(2)}</span>
-                      ) : part
-                    )}
-                  </div>
-
-                  <div className="absolute top-4 right-4 opacity-100 transition-opacity flex gap-2">
-                    <button onClick={() => handleCopy(diff.enhanced, idx)} className="px-3 py-1 bg-surface border border-line hover:border-brand rounded-none text-xs text-copy transition-colors flex items-center gap-2">
-                      {copiedIndex === idx ? <CheckCircle2 size={12} className="text-brand"/> : <Copy size={12}/>}
-                      {copiedIndex === idx ? "Copied" : "Copy"}
-                    </button>
-                  </div>
-                </div>
-              </div>
-            ))
-          )}
-        </div>
-
-        {/* Action Footer */}
-        {!isGenerating && (
-          <div className="p-4 border-t border-line bg-surface space-y-3">
-            <p className="text-xs text-muted">Selected bullets replace their original text in the PDF copy. No extra page is added. Shorten any bullet that cannot fit.</p>
-            {needsReview && <p role="alert" className="text-xs text-warning">Fill marked placeholders and empty bullets, or deselect them before saving.</p>}
-            {saveError && <p role="alert" className="text-sm text-danger">{saveError}</p>}
-            <div className="flex flex-wrap justify-end gap-3">
-            <button onClick={generateDiffs} disabled={isSaving} className="px-4 py-2 flex items-center gap-2 text-sm text-muted hover:text-ink transition-colors disabled:opacity-50">
-              <RefreshCcw size={14} /> Regenerate All
-            </button>
-            <button onClick={savePdfCopy} disabled={isSaving || !uploadedFile || !selectedTexts.length || needsReview || !!generationError}
-              className="rounded-none bg-accent hover:bg-accent-hover px-4 py-2 text-sm font-bold text-on-accent transition-colors disabled:opacity-40">
-              {isSaving ? "Saving PDF..." : `Save PDF copy (${selectedTexts.length})`}
-            </button>
-            </div>
-          </div>
-        )}
-      </div>
-    </motion.div>
-  );
-};
 
 // ─────────────────────────────────────────────────
 // Main Page Component
@@ -1261,32 +811,27 @@ export default function HomePage() {
     setUploadedFile(null);
     setJobDescription("");
     setJdError(false);
+    void clearUploadedResumeFile();
   }, []);
 
 // ── Render: Dashboard ────────────────────────
-  if ((appState === "done" || appState === "interview" || appState === "rebuild") && roastData) {
-    const parsedResumeData = { text: "" }; // Fallback to prevent ReferenceError since it's not defined originally
+  if ((appState === "done" || appState === "rebuild") && roastData) {
     return (
       <>
         <RoastDashboard
           roastData={roastData}
           uploadedFile={uploadedFile}
           onReset={handleReset}
-          onInterviewStart={() => setAppState("interview")}
           setAppState={setAppState}
         />
         <AnimatePresence>
-          {appState === "interview" && (
-            <VoiceModal
-              roastData={roastData}
-              onClose={() => setAppState("done")}
-            />
-          )}
           {appState === "rebuild" && (
             <RebuildModal
               uploadedFile={uploadedFile}
-              rawResumeText={(roastData as any)?.resume_text || ""}
+              rawResumeText={roastData?.resume_text || ""}
+              context={JSON.stringify(roastData || {})}
               onClose={() => setAppState("done")}
+              onSelectPdfFile={setUploadedFile}
             />
           )}
         </AnimatePresence>

@@ -16,10 +16,10 @@ Repository evidence helps the interviewer ask specific technical questions. It d
 - **GitHub ingestion:** Read supported repository files through GitHub's API, then include that evidence in the review and interview.
 - **Voice interview:** Ask one question per turn, transcribe spoken answers, and follow the interview's topic progression.
 - **Interview feedback:** Compare the spoken answers with the resume, job description, and available code evidence.
-- **Resume reconstruction:** Generate editable replacements for existing bullets. Save selected replacements into a PDF copy without adding a summary page.
-- **Themes:** Minimal brutalist styling, silver-and-cyan light mode, deep-blue dark mode, animated headlines, and retro button feedback.
+- **Resume reconstruction:** Generate editable replacements for existing bullets (from the review dashboard or directly at the end of the interview using spoken defense + JD/code context). Save selected replacements into a PDF copy without adding a summary page.
+- **Themes:** Minimal brutalist styling, silver-and-crimson light/dark themes, animated headlines, and retro button feedback.
 
-Dashboard reconstruction and interview feedback are separate operations. Interview suggestions do not automatically change the uploaded PDF.
+Dashboard reconstruction, interview feedback, and post-interview resume reconstruction are separate actions. Interview feedback does not automatically alter the uploaded PDF unless the user triggers **Rebuild resume** and saves a reconstructed copy.
 
 ### Resume PDF support
 
@@ -40,7 +40,7 @@ Resume PDF + job description
   → Groq: compare resume claims, repository evidence, and job requirements
   → Dashboard: review results and choose the next action
       ├─ Resume reconstruction → edit/select replacements → download PDF copy
-      └─ Interview → spoken answers → interview feedback
+      └─ Interview → spoken answers → interview feedback & post-interview reconstruction → download PDF copy
 ```
 
 ### How GitHub evidence reaches the interview
@@ -56,43 +56,19 @@ This handoff works after an unrelated upload or a backend worker restart. Missin
 
 `has_github` is true only after a successful fetch supplies usable evidence. A failed fetch produces `github_error`, leaves `code` empty, and uses resume-only interview mode. Failed fetches are not cached.
 
-### Caller-owned context for legacy endpoints
+### Post-interview reconstruction and caller-owned endpoints
 
-`/add_repo`, `/interview_start`, and `/generate_resume` now use the same request-owned snapshot approach as `/chat`. There are no shared `current_user` or `pending_resume` records. Each request supplies its own data, so interleaved uploads and different server workers cannot substitute another candidate's resume.
+There are no shared `current_user` or `pending_resume` globals on the backend. Every interview and reconstruction call carries its own snapshot/transcript payload so interleaved uploads and multi-worker restarts cannot leak another candidate's resume.
 
-Send the analysis object returned by `/analyze`, encoded as JSON in a `context` string:
-
-| Endpoint | JSON request fields | Result |
+| Endpoint | Purpose | Inputs |
 | --- | --- | --- |
-| `POST /add_repo` | `github_url`, `context` | Suggested bullets and an updated `context` object. |
-| `POST /interview_start` | `context` | An opening question based on that snapshot. |
-| `POST /generate_resume` | `context` | A rewritten resume using that snapshot's resume and code. |
-| `POST /chat` | `message`, `history`, `context` | The next interview response using that snapshot. |
+| `POST /analyze` | Extract PDF text, fetch GitHub sample, audit & return snapshot JSON | Multipart `file`, optional `github_url`, `project_name`, `job_description` |
+| `POST /chat` | Programmatic two-phase interview turn | JSON `{ message, history, context }` |
+| `POST /rebuild` | Generate interview report (`mode="interview"`) or bullet rewrites (`mode="resume"`, optionally incorporating `spoken_transcript` and `context`) | JSON `{ resume_text, spoken_transcript, context, mode }` |
+| `POST /export_resume` | In-place PDF redaction and replacement | Multipart `file` + JSON `bullets` list |
+| `WS /ws/sparta-interview` | Separate Pipecat streaming VAD/STT/TTS + async judge prototype (no frontend caller) | WebSocket audio frames |
 
-For example, after adding a repository:
-
-```javascript
-let analysis = JSON.parse(analyzeResponse.data);
-const response = await fetch(`${backendUrl}/add_repo`, {
-  method: "POST",
-  headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({
-    github_url: "https://github.com/your-user/your-project",
-    context: JSON.stringify(analysis),
-  }),
-});
-if (!response.ok) throw new Error("Could not add repository evidence.");
-const added = await response.json();
-analysis = added.context;
-// Save this updated snapshot and use it for subsequent requests.
-const interviewRequest = { context: JSON.stringify(analysis) };
-```
-
-`/add_repo` retains up to 20,000 characters from the added repository. It places new evidence first within the combined 50,000-character code budget and reports `context_truncated` when it trims evidence. The caller must save the returned snapshot; adding a repository does not change other snapshots or rerun the original audit scores.
-
-`/extract_projects` returns its extracted `resume_text` directly instead of storing a pending resume on the server. The bounded repository cache remains an optional performance cache; it contains repository samples, not candidate resume or interview records.
-
-**API migration:** Older legacy requests without `context` must be updated. Missing, malformed, or oversized snapshots return HTTP errors before repository fetching or model calls. These endpoints have no current frontend callers; the main frontend interview continues to use `/chat`.
+During navigation from `/` to `/interrogation`, the uploaded PDF is persisted locally in browser IndexedDB (`resume-storage.ts`, with an inline file-attachment fallback inside `RebuildModal`) so candidates can click **Rebuild resume with interview context** and export a modified PDF directly after finishing the interview.
 
 ### GitHub coverage and limits
 
@@ -134,7 +110,7 @@ Resume bullet reconstruction also checks that each original passage occurs in th
 | Frontend | Next.js 16, React 19, TypeScript, Tailwind CSS 4 | Upload, review, interview, and PDF download screens. |
 | Backend | FastAPI, Python | Analysis, interview, reconstruction, and PDF endpoints. |
 | Analysis and generation | Groq `openai/gpt-oss-120b` | Resume review, interview questions, and resume suggestions. |
-| Validation and follow-up classification | Groq `openai/gpt-oss-20b` | Resume validation, project extraction, and answer classification. |
+| Validation and follow-up classification | Groq `openai/gpt-oss-20b` | Resume validation and follow-up answer classification. |
 | PDF text | PyMuPDF | Native text extraction and targeted PDF replacements. |
 | Scanned-page fallback | NVIDIA Nemotron OCR | Extract text from a rendered PDF page when native text is insufficient. |
 | Speech input | Deepgram Nova-2 | Stream microphone audio and return transcripts. |
@@ -239,9 +215,9 @@ python -m unittest -v test_analysis_isolation test_pdf_extraction test_github_co
 
 `test_pdf_extraction.py` uses generated PDFs to check all 20 pages, mixed digital/scanned content, short and empty pages, limits, OCR failures, and invalid documents. It verifies that a later-page GitHub URL and text beyond the old prompt limits reach analysis and interview context.
 
-`test_analysis_isolation.py` interleaves candidate uploads and legacy endpoint calls. It checks independent snapshots, repository updates, cache reuse, missing-context errors, bounds, worker-independent requests, and later-page resume generation.
+`test_analysis_isolation.py` interleaves candidate uploads and `/chat` calls, checks independent caller-owned snapshots, shared repository cache isolation, missing/malformed/oversized context rejection, and verifies removed legacy routes return HTTP 404.
 
-The other two suites check reconstruction responses and targeted PDF replacements, including page preservation and rejection of ambiguous matches.
+The `test_reconstruction.py` and `test_resume_pdf.py` suites check bullet rewrite validation (including interview transcript/context injection and PDF hyphen/smart-quote matching) and targeted PDF replacements, including page preservation and rejection of ambiguous or oversized matches.
 
 `test_evidence_quality.py` checks sampling counts, truncation, coverage handoff, source-quote matching, finite scores, response structure, provider failures, transcript limits, and rejection of fabricated fallback reports. It also checks full bounded code input and the server-calculated scores.
 
@@ -252,11 +228,9 @@ node --test tests/*.test.cjs
 pnpm exec tsc --noEmit
 ```
 
-`interview-context.test.cjs` exercises the actual Next.js proxy with a mocked backend. It checks complete context forwarding, the backend URL, and actionable error responses. `speech-recorder.test.cjs` checks format fallback, transcript finalization, failures, and resource cleanup.
+`interview-context.test.cjs` exercises the actual Next.js proxy with a mocked backend. `rebuild-interview.test.cjs` checks `/api/rebuild` forwarding of `spokenTranscript` and `context`, `RebuildModal` interview-grounded rendering, and post-interview button wiring on `/interrogation`. `speech-recorder.test.cjs` checks format fallback, transcript finalization, failures, and resource cleanup.
 
 `evidence-quality.test.cjs` checks rendered coverage notices, checked source quotes, report request contents, and rejection of failed or incomplete reports before display.
-
-Older scripts such as `backend/test_api.py`, `backend/test_eval.py`, and `backend/test_glm.py` are manual service probes. They can need local files, running services, or live credentials. They are separate from the offline test command.
 
 Mocked tests establish the application contract. They do not measure model quality, prove private-repository permissions, or verify a user's physical microphone.
 
@@ -264,31 +238,29 @@ Mocked tests establish the application contract. They do not measure model quali
 
 ```text
 backend/
-  main.py                    FastAPI routes and analysis/interview handoff
+  main.py                    FastAPI routes, Pipecat WS pipeline, and analysis/interview handoff
   analysis_context.py        Shared validation for caller-owned snapshots
-  brain.py                   Groq prompts, scoring, and interview progression
+  brain.py                   Groq prompts, scoring, interview progression, and bullet rebuilds
   model_output.py            Model completion, schema, score, and source-quote checks
-  ingest_github.py            GitHub tree and blob ingestion
-  pipeline.py                 Native PDF extraction and NVIDIA OCR fallback
+  ingest_github.py           GitHub tree and blob ingestion
+  pipeline.py                Native PDF extraction and NVIDIA OCR fallback
   resume_limits.py           Shared page, file-size, and text budgets
-  resume_pdf.py               Targeted bullet replacement in PDF copies
-  ingest_pdf.py               Separate pypdf parser
+  resume_pdf.py              Targeted bullet replacement in PDF copies
   test_github_context.py     GitHub and interview-context regression tests
-  test_reconstruction.py     Reconstruction response tests
+  test_reconstruction.py     Reconstruction response and interview-context forwarding tests
   test_resume_pdf.py         PDF replacement tests
   test_pdf_extraction.py     Multi-page extraction and analysis tests
-  test_analysis_isolation.py Candidate isolation and legacy endpoint tests
+  test_analysis_isolation.py Candidate isolation and removed-route tests
   test_evidence_quality.py   Evidence coverage and model-response regression tests
   test_fixtures.py           Complete synthetic analysis results for offline tests
 frontend/
-  app/page.tsx               Upload, dashboard, and reconstruction screens
-  app/interrogation/page.tsx Voice interview and feedback
+  app/page.tsx               Upload, dashboard, and reconstruction entry screen
+  app/interrogation/page.tsx Voice interview, feedback report, and post-interview rebuild trigger
   app/api/                   Backend proxies and speech credential route
-  app/components/            Logo, theme switch, and animated text
+  app/components/            Logo, theme switch, evidence notice, RebuildModal, and animated text
   app/hooks/                 Shared microphone hook
-  app/lib/                   Microphone recording lifecycle
-  app/lib/interview-report.ts Checked interview-report requests and response types
-  tests/                     Recorder and interview proxy tests
+  app/lib/                   SpeechRecorder lifecycle, interview report client, IndexedDB PDF store
+  tests/                     Offline Node tests for proxy, recorder, evidence, and post-interview rebuild
   public/                    Website assets
 render.yaml                  Render service configuration
 ```

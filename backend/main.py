@@ -7,10 +7,7 @@ if hasattr(sys.stdout, "reconfigure"):
 if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
-import shutil
 import re
-import base64
-import io
 import time
 import logging
 import asyncio
@@ -21,16 +18,11 @@ from collections import OrderedDict
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel, field_validator
-from typing import List, Literal, Optional
+from pydantic import BaseModel
+from typing import List, Optional, Literal
 from dotenv import load_dotenv
 
-import hashlib
 import json
-
-# Ensure cache directory exists
-CACHE_DIR = ".cache"
-os.makedirs(CACHE_DIR, exist_ok=True)
 
 # --- S.P.A.R.T.A. PIPECAT IMPORTS ---
 from pipecat.pipeline.pipeline import Pipeline
@@ -62,9 +54,9 @@ import ingest_github
 import brain
 
 # --- NEW: S.P.A.R.T.A. HYBRID ENGINE IMPORTS ---
-from pipeline import extract_text_intelligently, analyze_with_groq, ResumeExtractionError
+from pipeline import extract_text_intelligently, ResumeExtractionError
 from resume_limits import MAX_RESUME_BYTES, MAX_RESUME_CHARS
-from analysis_context import parse_analysis_context, MAX_CODE_CONTEXT_CHARS
+from analysis_context import parse_analysis_context
 from resume_pdf import replace_resume_bullets
 from model_output import ModelOutputError, validate_audit
 
@@ -141,19 +133,6 @@ class AnalysisContextRequest(BaseModel):
 class ChatRequest(AnalysisContextRequest):
     message: str
     history: List[dict] = []
-
-class RepoRequest(AnalysisContextRequest):
-    github_url: str
-
-    @field_validator('github_url')
-    @classmethod
-    def validate_github_url(cls, v: str) -> str:
-        if not v or not v.strip():
-            raise ValueError('GitHub URL is required')
-        v = v.strip()
-        if not all(extract_github_details(v)[:2]):
-            raise ValueError('Invalid GitHub URL format')
-        return v
 
 ALLOWED_FILE_EXTENSIONS = {'.pdf'}
 MAX_FILE_SIZE_MB = 10
@@ -298,100 +277,6 @@ async def websocket_endpoint(websocket: WebSocket):
 
 # ============ CORE ENDPOINTS (Upgraded to Hybrid Engine) ============
 
-@app.post("/validate_resume")
-async def validate_resume(file: UploadFile = File(...)):
-    is_valid, error_msg = validate_file_upload(file)
-    if not is_valid:
-        return {"valid": False, "reason": error_msg}
-
-    logger.info(f"🛡️ Gatekeeper checking via Hybrid Engine: {file.filename}")
-    temp_filename = f"temp_validate_{file.filename}"
-
-    try:
-        with open(temp_filename, "wb") as buffer:
-            shutil.copyfileobj(file.file, buffer)
-
-        nvidia_key = os.getenv("NVIDIA_API_KEY")
-        if not nvidia_key:
-            return {"valid": True, "reason": ""} # Bypass if key missing for local dev
-
-        # 🚀 MAGIC: Sub-2-Second Extraction
-        resume_text = extract_text_intelligently(temp_filename, nvidia_key)
-        is_resume, rejection_reason = brain.validate_is_resume(resume_text)
-
-        if is_resume:
-            logger.info(f"✅ Gatekeeper approved: {file.filename}")
-            return {"valid": True, "reason": ""}
-        else:
-            logger.warning(f"❌ Gatekeeper rejected: {rejection_reason}")
-            return {"valid": False, "reason": rejection_reason}
-
-    except Exception as e:
-        logger.error(f"❌ Gatekeeper error: {e}")
-        return {"valid": False, "reason": f"Error processing file: {str(e)}"}
-    finally:
-        if os.path.exists(temp_filename):
-            os.remove(temp_filename)
-
-@app.post("/extract_projects")
-async def extract_projects(file: UploadFile = File(...)):
-    is_valid, error_msg = validate_file_upload(file)
-    if not is_valid:
-        logger.warning(f"Invalid file upload: {error_msg}")
-        raise HTTPException(status_code=400, detail=error_msg)
-
-    logger.info(f"📥 Extracting projects from resume using Hybrid Engine: {file.filename}")
-    temp_filename = None
-
-    try:
-        pdf_bytes = await file.read(MAX_RESUME_BYTES + 1)
-        if len(pdf_bytes) > MAX_RESUME_BYTES:
-            raise HTTPException(status_code=413, detail="The resume PDF must be 10 MB or smaller.")
-        with tempfile.NamedTemporaryFile(prefix="sparta-projects-", suffix=".pdf", delete=False) as buffer:
-            temp_filename = buffer.name
-            buffer.write(pdf_bytes)
-
-        nvidia_key = os.getenv("NVIDIA_API_KEY", "")
-        groq_key = os.getenv("GROQ_API_KEY")
-        
-        if not groq_key:
-             raise HTTPException(status_code=500, detail="GROQ_API_KEY is required for project extraction.")
-
-        # 1. High-Speed Extraction
-        resume_text = extract_text_intelligently(temp_filename, nvidia_key)
-        
-        # 2. Dynamic Structuring
-        structured_json_str = analyze_with_groq(resume_text, groq_key)
-        import json
-        structured_data = json.loads(structured_json_str)
-
-        # 3. Validation Check
-        if not structured_data.get("identified_entity"):
-            logger.warning("❌ Document rejected: Could not identify a person/resume.")
-            raise HTTPException(status_code=400, detail="This document does not appear to be a valid resume.")
-
-        # Extract projects
-        projects = []
-        for item in structured_data.get("extracted_data", []):
-             if item.get("category") == "Key Projects" or item.get("section") == "Key Projects":
-                  projects = item.get("projects", item.get("description", []))
-                  break
-
-        return {
-            "status": "success",
-            "projects": projects,
-            "resume_text": resume_text,
-            "resume_preview": resume_text[:500] + "..."
-        }
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error extracting projects: {e}")
-        return {"status": "error", "message": str(e)}
-    finally:
-        if temp_filename and os.path.exists(temp_filename):
-            os.remove(temp_filename)
-
 @app.post("/analyze")
 async def analyze_portfolio(
     file: UploadFile = File(...),
@@ -502,64 +387,6 @@ async def analyze_portfolio(
             except Exception as remove_err:
                 logger.warning(f"⚠️ Non-critical: Could not delete temp file {temp_filename}: {remove_err}")
 
-@app.post("/add_repo")
-async def add_repo_context(request: RepoRequest):
-    context = parse_analysis_context(request.context)
-    print(f"📥 Adding Repo: {request.github_url}")
-    try:
-        owner, repo, branch = extract_github_details(request.github_url)
-        if not owner or not repo:
-             raise HTTPException(status_code=400, detail="Invalid GitHub URL")
-        
-        cache_key = f"{owner}/{repo}/{branch}"
-        cached = REPO_CACHE.get(cache_key)
-        if cached:
-            logger.info(f"   ⚡ Cache Hit: {cache_key}")
-            code_context = cached
-        else:
-            logger.info(f"   💻 Fetching: {owner}/{repo} (Branch: {branch or 'Default'})")
-            code_context = ingest_github.fetch_repo_content(owner, repo, branch)
-            if code_context:
-                REPO_CACHE.set(cache_key, code_context)
-
-        if not code_context:
-            raise HTTPException(status_code=502, detail="Repository evidence is unavailable. Check the repository and retry.")
-
-        bullets = brain.generate_star_bullets(code_context)
-
-        # Prioritize the new repository, then retain older evidence within the budget.
-        addition = f"--- NEW REPO: {owner}/{repo} ---\n{code_context[:20000]}"
-        previous = context.get('code', '')
-        combined = f"{addition}\n\n{previous}" if previous else addition
-        context['code'] = combined[:MAX_CODE_CONTEXT_CHARS]
-        context['has_github'] = True
-        context['repo_url'] = request.github_url
-        context['github_error'] = None
-        # Old and new samples may be trimmed here; do not retain stale audit citations.
-        context['evidence_checks'] = []
-        context['repository_coverage'] = {
-            'status': 'partial', 'reason': 'Combined repository context; original audit was not rerun.',
-            'added_repository': ingest_github.evidence_coverage(code_context),
-            'context_truncated': len(code_context) > 20000 or len(combined) > MAX_CODE_CONTEXT_CHARS,
-        }
-
-        return {"status": "success", "bullets": bullets, "context": context,
-                "context_truncated": len(code_context) > 20000 or len(combined) > MAX_CODE_CONTEXT_CHARS}
-
-    except HTTPException:
-        raise
-    except ingest_github.GitHubFetchError as error:
-        raise HTTPException(status_code=502, detail=str(error)) from error
-    except Exception as e:
-        logger.error(f"Error in add_repo_context: {e}")
-        raise HTTPException(status_code=502, detail="Could not add repository evidence. Please retry.") from e
-
-@app.post("/interview_start")
-async def start_interview(request: AnalysisContextRequest):
-    context = parse_analysis_context(request.context)
-    question = brain.generate_interview_challenge(context.get('code', ''), json.dumps(context))
-    return {"status": "success", "question": question}
-
 @app.post("/chat")
 async def chat_endpoint(request: ChatRequest):
     context = parse_analysis_context(request.context)
@@ -574,19 +401,13 @@ async def chat_endpoint(request: ChatRequest):
         f"--- CODE EVIDENCE ---\n{code[:50000] or 'NO CODE PROVIDED. Interview from resume claims only.'}"
     )
 
-    gemini_history = [] 
+    chat_history = []
     for msg in request.history:
         role = "user" if msg['type'] == 'user' else "model"
-        gemini_history.append({"role": role, "parts": [msg['text']]})
+        chat_history.append({"role": role, "parts": [msg['text']]})
 
-    response_text = brain.get_chat_response(gemini_history, request.message, request.context, context_summary)
+    response_text = brain.get_chat_response(chat_history, request.message, request.context, context_summary)
     return {"response": response_text}
-
-@app.post("/generate_resume")
-async def generate_resume_endpoint(request: AnalysisContextRequest):
-    context = parse_analysis_context(request.context)
-    new_resume = brain.generate_ats_resume(context['resume_text'], context.get('code', ''))
-    return {"status": "success", "resume": new_resume}
 
 from brain import reconstruct_resume
 
@@ -602,7 +423,9 @@ async def rebuild_endpoint(req: RebuildRequest):
         if not req.resume_text.strip():
             raise HTTPException(status_code=400, detail="Resume text is required for reconstruction.")
         try:
-            return brain.rewrite_resume_bullets(req.resume_text)
+            return brain.rewrite_resume_bullets(req.resume_text, req.spoken_transcript, req.context)
+        except ModelOutputError:
+            raise
         except Exception:
             logger.exception("Resume reconstruction failed")
             raise HTTPException(status_code=502, detail="Resume reconstruction failed. Please retry.")
@@ -629,48 +452,6 @@ async def export_resume(file: UploadFile = File(...), bullets: str = Form(...)):
         "Cache-Control": "no-store",
     })
 
-
-# We conditionally import parse_resume to satisfy the user's instructions without crashing uvicorn if it doesn't exist
-try:
-    from brain import parse_resume
-except ImportError:
-    pass
-
-@app.post("/upload")
-async def upload_resume(file: UploadFile = File(...)):
-    # 1. Read file bytes and generate SHA-256 hash
-    file_bytes = await file.read()
-    file_hash = hashlib.sha256(file_bytes).hexdigest()
-    cache_path = os.path.join(CACHE_DIR, f"{file_hash}.json")
-
-    # 2. Check if we already processed this exact PDF
-    if os.path.exists(cache_path):
-        with open(cache_path, "r") as f:
-            print(f"⚡ CACHE HIT: Returning saved data for {file.filename}")
-            return json.load(f)
-
-    print(f"🔍 CACHE MISS: Parsing new file {file.filename}...")
-
-    # 3. If no cache, process the PDF normally
-    # Note: We must save the bytes to a temp file since parse_resume likely expects a file path
-    temp_path = f"temp_{file.filename}"
-    with open(temp_path, "wb") as f:
-        f.write(file_bytes)
-
-    try:
-        # Call the existing parsing logic (assuming parse_resume is imported from brain.py)
-        parsed_data = parse_resume(temp_path)
-        
-        # 4. Save the result to cache for future uploads
-        with open(cache_path, "w") as f:
-            json.dump(parsed_data, f)
-            
-        return parsed_data
-        
-    finally:
-        # Clean up the temp file
-        if os.path.exists(temp_path):
-            os.remove(temp_path)
 
 # --- 🔥 THE IGNITION SWITCH 🔥 ---
 if __name__ == "__main__":

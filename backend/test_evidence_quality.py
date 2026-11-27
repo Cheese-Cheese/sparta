@@ -103,9 +103,7 @@ class ModelContractTests(unittest.TestCase):
         calls = [lambda: brain.validate_is_resume(RESUME),
                  lambda: brain.analyze_resume_vs_code(RESUME, CODE),
                  lambda: brain.get_chat_response([], 'Begin', '{}', CODE),
-                 lambda: brain.generate_interview_challenge(CODE, '{}'),
-                 lambda: brain.generate_ats_resume(RESUME, CODE),
-                 lambda: brain.generate_star_bullets(CODE),
+                 lambda: brain.rewrite_resume_bullets(RESUME),
                  lambda: brain.evaluate_answer_fast('Question', 'Answer', 'Normal', 'Junior'),
                  lambda: brain.reconstruct_resume(RESUME, 'Candidate: I built APIs.', '{}')]
         with patch.object(brain, 'groq_client', model(create)):
@@ -211,9 +209,8 @@ class EvidenceEndpointTests(unittest.TestCase):
         create = Mock(side_effect=RuntimeError('private-provider-detail'))
         with patch.object(brain, 'groq_client', model(create)):
             for route, payload in [('/chat', {'message': 'Start', 'context': context}),
-                                   ('/generate_resume', {'context': context}),
-                                   ('/interview_start', {'context': context}),
-                                   ('/rebuild', {'resume_text': RESUME, 'spoken_transcript': 'Candidate: Answer.', 'context': context})]:
+                                   ('/rebuild', {'resume_text': RESUME, 'spoken_transcript': 'Candidate: Answer.', 'context': context, 'mode': 'interview'}),
+                                   ('/rebuild', {'resume_text': RESUME, 'spoken_transcript': 'Candidate: Answer.', 'context': context, 'mode': 'resume'})]:
                 with self.subTest(route=route):
                     response = self.client.post(route, json=payload)
                     self.assertEqual(response.status_code, 502)

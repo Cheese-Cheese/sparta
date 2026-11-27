@@ -13,7 +13,6 @@ import {
   Copy,
   ShieldCheck,
   Award,
-  ChevronRight,
   Play,
   Loader2,
 } from "lucide-react";
@@ -22,7 +21,9 @@ import axios from "axios";
 import { useRouter } from "next/navigation";
 import ThemeToggle from "../components/ThemeToggle";
 import SpartaLogo from "../components/SpartaLogo";
+import RebuildModal from "../components/RebuildModal";
 import { useSpeechRecorder } from "../hooks/useSpeechRecorder";
+import { loadUploadedResumeFile } from "../lib/resume-storage";
 import { requestInterviewReport, type InterviewReport } from "../lib/interview-report";
 
 export default function InterrogationPage() {
@@ -32,6 +33,7 @@ export default function InterrogationPage() {
   const [userTranscript, setUserTranscript] = useState("");
   const { start: startMicrophone, stop: finishRecording, isListening, isConnecting, isFinishing, error: microphoneError } = useSpeechRecorder(setUserTranscript);
   const [chatHistory, setChatHistory] = useState<{ type: string; text: string }[]>([]);
+  const chatHistoryRef = useRef<{ type: string; text: string }[]>([]);
   const [isAiSpeaking, setIsAiSpeaking] = useState(false);
 
   // Turn Management State
@@ -43,13 +45,15 @@ export default function InterrogationPage() {
   // Stored session state
   const [roastData, setRoastData] = useState<any>(null);
   const [rawResumeText, setRawResumeText] = useState("");
+  const [uploadedFile, setUploadedFile] = useState<File | null>(null);
 
   // Report state
-  const [rebuildBullets, setRebuildBullets] = useState<{ original: string; enhanced: string }[]>([]);
   const [defenseReport, setDefenseReport] = useState<InterviewReport | null>(null);
   const [reportError, setReportError] = useState("");
   const reportTranscript = useRef("");
+  const [interviewTranscript, setInterviewTranscript] = useState("");
   const [isGeneratingReport, setIsGeneratingReport] = useState(false);
+  const [isRebuildOpen, setIsRebuildOpen] = useState(false);
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
   const [showTranscriptModal, setShowTranscriptModal] = useState(false);
   const [isCopied, setIsCopied] = useState(false);
@@ -77,6 +81,9 @@ export default function InterrogationPage() {
       if (storedResume) {
         setRawResumeText(storedResume);
       }
+      void loadUploadedResumeFile().then((file) => {
+        if (file) setUploadedFile(file);
+      });
     } catch (e) {
       console.error("Error reading session storage:", e);
       window.location.href = "/";
@@ -144,7 +151,7 @@ export default function InterrogationPage() {
     try {
       const res = await axios.post("/api/interrogation", {
         message: userMessage,
-        history: chatHistory,
+        history: chatHistoryRef.current,
         context: JSON.stringify(roastData || {}),
       });
 
@@ -174,12 +181,14 @@ export default function InterrogationPage() {
       setTurnQuestions((prev) => ({ ...prev, [targetTurn]: cleanText }));
       setTurnTopics((prev) => ({ ...prev, [targetTurn]: extractedTopic }));
 
-      // Update chat history immediately so interruptions don't cause history loss
-      setChatHistory((prev) => [
-        ...prev,
+      // Keep ref synchronized immediately so auto-conclusion handlers never lose the final answer.
+      const nextHistory = [
+        ...chatHistoryRef.current,
         { type: "user", text: userMessage },
         { type: "model", text: rawReplyText },
-      ]);
+      ];
+      chatHistoryRef.current = nextHistory;
+      setChatHistory(nextHistory);
 
       const words = cleanText.split(" ");
       let audioPlayed = false;
@@ -309,7 +318,6 @@ export default function InterrogationPage() {
     setIsGeneratingReport(true);
     setReportError("");
     setDefenseReport(null);
-    setRebuildBullets([]);
     try {
       const report = await requestInterviewReport(rawResumeText, spokenTranscript, JSON.stringify(roastData || {}));
       setDefenseReport(report);
@@ -340,12 +348,14 @@ export default function InterrogationPage() {
 
     setShowReport(true);
 
-    const fullVoiceTranscript = [...chatHistory, ...(finalAnswer ? [{ type: "user", text: finalAnswer }] : [])]
+    const fullVoiceTranscript = [...chatHistoryRef.current, ...(finalAnswer ? [{ type: "user", text: finalAnswer }] : [])]
       .map((h) => `${h.type === "user" ? "Candidate" : "Agent"}: ${h.text}`)
       .join("\n");
 
-    reportTranscript.current = fullVoiceTranscript || userTranscript || "";
-    await generateReport(reportTranscript.current);
+    const finalTranscript = fullVoiceTranscript || userTranscript || "";
+    reportTranscript.current = finalTranscript;
+    setInterviewTranscript(finalTranscript);
+    await generateReport(finalTranscript);
   };
 
   useEffect(() => {
@@ -607,7 +617,14 @@ export default function InterrogationPage() {
                 </p>
               </div>
 
-              <div className="flex items-center gap-6">
+              <div className="flex flex-wrap items-center gap-4">
+                <button
+                  onClick={() => setIsRebuildOpen(true)}
+                  disabled={isGeneratingReport || !rawResumeText.trim()}
+                  className="px-4 py-2.5 bg-accent hover:bg-accent-hover text-on-accent text-xs font-bold font-sans rounded-none transition-colors border border-line flex items-center gap-2 cursor-pointer disabled:opacity-40"
+                >
+                  <Wrench size={14} /> Rebuild resume
+                </button>
                 <button
                   onClick={() => setShowTranscriptModal(true)}
                   className="px-4 py-2 bg-surface hover:bg-tint text-copy text-xs font-sans rounded-none transition-colors border border-line cursor-pointer"
@@ -736,8 +753,15 @@ export default function InterrogationPage() {
               )}
             </div>}
 
-            {/* Back Button */}
-            <div className="flex justify-center pt-4">
+            {/* Action Buttons */}
+            <div className="flex flex-wrap justify-center gap-4 pt-4">
+              <button
+                onClick={() => setIsRebuildOpen(true)}
+                disabled={isGeneratingReport || !rawResumeText.trim()}
+                className="retro-button px-8 py-3.5 bg-accent hover:bg-accent-hover text-on-accent font-bold rounded-none transition-all flex items-center gap-2 cursor-pointer disabled:opacity-40"
+              >
+                <Wrench size={18} /> Rebuild resume with interview context
+              </button>
               <Link
                 href="/"
                 className="retro-button px-8 py-3.5 bg-brand hover:bg-brand-hover text-on-brand font-bold rounded-none transition-all flex items-center gap-2"
@@ -748,10 +772,26 @@ export default function InterrogationPage() {
           </div>
         )}
 
+        <AnimatePresence>
+          {isRebuildOpen && (
+            <RebuildModal
+              onClose={() => setIsRebuildOpen(false)}
+              rawResumeText={rawResumeText}
+              uploadedFile={uploadedFile}
+              spokenTranscript={interviewTranscript || reportTranscript.current}
+              context={JSON.stringify(roastData || {})}
+              onSelectPdfFile={setUploadedFile}
+            />
+          )}
+        </AnimatePresence>
+
         {/* Transcript Modal */}
         {showTranscriptModal && (
           <div
             className="fixed inset-0 z-50 bg-overlay  flex items-center justify-center p-6"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="transcript-modal-title"
             onClick={() => setShowTranscriptModal(false)}
           >
             <div
@@ -759,7 +799,7 @@ export default function InterrogationPage() {
               onClick={(e) => e.stopPropagation()}
             >
               <div className="flex items-center justify-between mb-6 border-b border-line pb-4">
-                <h3 className="text-xl font-bold text-ink">Interview transcript</h3>
+                <h3 id="transcript-modal-title" className="text-xl font-bold text-ink">Interview transcript</h3>
                 <div className="flex items-center space-x-3">
                   <button
                     onClick={copyTranscriptToClipboard}

@@ -1,9 +1,7 @@
 import os
-import time
 import base64
 import requests
 import fitz  # PyMuPDF
-from groq import Groq
 from resume_limits import MAX_RESUME_PAGES, MAX_RESUME_CHARS, MAX_RESUME_BYTES
 
 # --- HELPER: The Token Shredder (For OCR Fallback) ---
@@ -78,7 +76,9 @@ def extract_text_intelligently(pdf_path: str, nvidia_key: str, page_number: int 
     if os.path.getsize(pdf_path) > MAX_RESUME_BYTES:
         raise ResumeExtractionError("The resume PDF must be 10 MB or smaller.", 413)
     try:
-        with fitz.open(pdf_path) as document:
+        with open(pdf_path, "rb") as pdf_file:
+            pdf_bytes = pdf_file.read()
+        with fitz.open(stream=pdf_bytes, filetype="pdf") as document:
             if not document.is_pdf:
                 raise ResumeExtractionError("Upload a valid PDF resume.")
             if document.needs_pass:
@@ -107,63 +107,3 @@ def extract_text_intelligently(pdf_path: str, nvidia_key: str, page_number: int 
     if not parts:
         raise ResumeExtractionError("The PDF has no readable resume text.")
     return "\n\n".join(parts)
-
-
-# --- STAGE 3: THE BRAIN (Groq Dynamic JSON Structuring) ---
-def analyze_with_groq(document_text: str, groq_key: str) -> str:
-    from brain import FAST_MODEL
-    print(f"🧠 Brain: Structuring document data via Groq ({FAST_MODEL})...")
-    client = Groq(api_key=groq_key)
-    
-    system_prompt = """
-    You are a professional document intelligence engine. 
-    Analyze the provided text and convert it into a strictly structured JSON object.
-    
-    Schema Requirements:
-    - "identified_entity": (String: The name of the person or institution)
-    - "document_type": (String: e.g., Resume, Timetable, Marks Card)
-    - "primary_contact": (String: Email/Phone if available, else null)
-    - "extracted_data": (Array of objects. Break down skills, projects, and experience logically.)
-    
-    Output ONLY valid JSON. No conversational filler or formatting blocks like ```json.
-    """
-    
-    chat_completion = client.chat.completions.create(
-        messages=[
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": document_text}
-        ],
-        model=FAST_MODEL,
-        temperature=0.0,
-        response_format={"type": "json_object"}
-    )
-    return chat_completion.choices[0].message.content
-
-
-# --- EXECUTION ENGINE ---
-if __name__ == "__main__":
-    NVIDIA_API_KEY = os.getenv("NVIDIA_API_KEY", "YOUR_NVIDIA_API_KEY")
-    GROQ_API_KEY = os.getenv("GROQ_API_KEY", "YOUR_GROQ_API_KEY")
-
-    LOCAL_PDF = "test.pdf"
-
-    if "YOUR_" in NVIDIA_API_KEY or "YOUR_" in GROQ_API_KEY:
-        print("❌ Error: API keys missing. Paste your real keys before running.")
-    else:
-        try:
-            start_time = time.time()
-            
-            # 1. Hybrid Extraction (Digital Text OR High-Res PNG OCR)
-            raw_text = extract_text_intelligently(LOCAL_PDF, NVIDIA_API_KEY)
-            
-            # 2. Brain Analysis
-            structured_json = analyze_with_groq(raw_text, GROQ_API_KEY)
-            
-            end_time = time.time()
-            
-            print("\n✅ --- FINAL PIPELINE OUTPUT --- ✅\n")
-            print(structured_json)
-            print(f"\n⏱️  Telemetry: Total Pipeline Execution Time: {end_time - start_time:.2f} seconds")
-            
-        except Exception as e:
-            print(f"\n❌ Pipeline failed: {e}")
