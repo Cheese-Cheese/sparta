@@ -31,7 +31,7 @@ FAST_MODEL = "openai/gpt-oss-20b"      # Ultra-fast 20B for JSON extraction and 
 @model_call
 def validate_is_resume(text_content):
     """
-    🛡️ THE GATEKEEPER: Fast LLaMA 8B check to ensure upload is a resume.
+    🛡️ THE GATEKEEPER: Fast check (FAST_MODEL / gpt-oss-20b) to ensure upload is a resume.
     """
     keywords = ["experience", "education", "skills", "projects", "summary", "work history", "curriculum vitae", "contact"]
     text_lower = text_content.lower()
@@ -59,7 +59,7 @@ def validate_is_resume(text_content):
 
 @model_call
 def extract_projects_from_resume(resume_text):
-    """Uses LLaMA 8B to extract project names and GitHub URLs"""
+    """Uses FAST_MODEL (gpt-oss-20b) to extract project names and GitHub URLs."""
     prompt = f"""
     Extract all projects from this resume.
     Return JSON exactly: {{"projects": [{{"name": "...", "description": "...", "github_url": "https://github.com/...", "technologies": ["..."]}}]}}
@@ -80,7 +80,7 @@ def extract_projects_from_resume(resume_text):
 
 @model_call
 def analyze_resume_vs_code(resume_text, code_context, project_name=None, job_description: str = ""):
-    """The 'Roast' Function using LLaMA 3.3 70B - Upgraded to S.P.A.R.T.A. Combat Readiness Simulator"""
+    """The 'Roast' Function using HEAVY_MODEL (gpt-oss-120b) - S.P.A.R.T.A. Combat Readiness Simulator."""
     project_focus = f"FOCUS ONLY ON PROJECT: {project_name}" if project_name else ""
     jd_focus = f"JOB DESCRIPTION: {job_description}\n\n" if job_description else "JOB DESCRIPTION: Generic Senior Software Engineer Role\n\n"
     current_date = datetime.now().strftime("%B %d, %Y")

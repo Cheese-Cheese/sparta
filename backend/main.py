@@ -214,7 +214,7 @@ async def websocket_endpoint(websocket: WebSocket):
 
         stt = DeepgramSTTService(api_key=os.getenv("DEEPGRAM_API_KEY"))
         tts = DeepgramTTSService(api_key=os.getenv("DEEPGRAM_API_KEY"), voice="aura-asteria-en")
-        llm = GroqLLMService(api_key=os.getenv("GROQ_API_KEY"), model="llama3-8b-8192")
+        llm = GroqLLMService(api_key=os.getenv("GROQ_API_KEY"), model=brain.FAST_MODEL)
 
         system_prompt = "You are S.P.A.R.T.A., a ruthless, elite technical interviewer. Keep responses under 2 sentences. Be highly critical. If the INTERVIEW_DIRECTOR gives you an attack vector, use it immediately against the candidate."
         
@@ -243,7 +243,7 @@ async def websocket_endpoint(websocket: WebSocket):
         task = PipelineTask(pipeline, PipelineParams(allow_interruptions=True))
         
         async def judge_loop():
-            print("⚖️ 70B Async Judge activated in background.")
+            print("⚖️ Async Judge activated in background.")
             last_processed_index = 0
             
             while True:
@@ -257,7 +257,7 @@ async def websocket_endpoint(websocket: WebSocket):
                         print("⚖️ Judge analyzing candidate's logic...")
                         try:
                             response = await groq_async_client.chat.completions.create(
-                                model="llama3-70b-8192",
+                                model=brain.HEAVY_MODEL,
                                 messages=[
                                     {"role": "system", "content": "You are a senior principal engineer evaluating a candidate. The candidate just spoke. Provide a brutal, 1-sentence technical follow-up question exposing a flaw in their logic. Do not be polite."},
                                     {"role": "user", "content": last_msg["content"]}

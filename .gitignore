@@ -6,7 +6,9 @@
 
 # Python
 venv/
+.venv/
 __pycache__/
+.pytest_cache/
 *.pyc
 *.pyo
 *.pyd
@@ -38,6 +40,7 @@ Desktop.ini
 # Temp files
 *.log
 *.tmp
+*.bak
 temp_*
 scratch_*
 *.webm
@@ -49,15 +52,24 @@ paper/
 measured.json
 measure.py
 bench/
+final_report/
 
 # Build outputs
 out/
 coverage/
 .vercel/
+*.tsbuildinfo
 
 # Local codebase guide
 /codebase_overview.MD
 
 # Local dependency and upload caches
 /.pnpm-store/
-/backend/.cache/
+.cache/
+
+# Graphify internal cache, runtime metadata, and large HTML renders
+graphify-out/cache/
+graphify-out/.*
+graphify-out/manifest.json
+graphify-out/*.html
+graphify-out/wiki/

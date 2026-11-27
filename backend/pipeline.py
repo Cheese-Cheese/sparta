@@ -111,7 +111,8 @@ def extract_text_intelligently(pdf_path: str, nvidia_key: str, page_number: int 
 
 # --- STAGE 3: THE BRAIN (Groq Dynamic JSON Structuring) ---
 def analyze_with_groq(document_text: str, groq_key: str) -> str:
-    print("🧠 Brain: Structuring document data via Groq (llama-3.1-8b-instant)...")
+    from brain import FAST_MODEL
+    print(f"🧠 Brain: Structuring document data via Groq ({FAST_MODEL})...")
     client = Groq(api_key=groq_key)
     
     system_prompt = """
@@ -132,7 +133,7 @@ def analyze_with_groq(document_text: str, groq_key: str) -> str:
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": document_text}
         ],
-        model="llama-3.1-8b-instant",
+        model=FAST_MODEL,
         temperature=0.0,
         response_format={"type": "json_object"}
     )

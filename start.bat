@@ -5,20 +5,19 @@ cls
 echo.
 echo  ========================================================
 echo.
-echo    ██████╗ ██╗████████╗██████╗ ███████╗ █████╗ ██╗
-echo   ██╔════╝ ██║╚══██╔══╝██╔══██╗██╔════╝██╔══██╗██║
-echo   ██║  ███╗██║   ██║   ██████╔╝█████╗  ███████║██║
-echo   ██║   ██║██║   ██║   ██╔══██╗██╔══╝  ██╔══██║██║
-echo   ╚██████╔╝██║   ██║   ██║  ██║███████╗██║  ██║███████╗
-echo    ╚═════╝ ╚═╝   ╚═╝   ╚═╝  ╚═╝╚══════╝╚═╝  ╚═╝╚══════╝
+echo  .d8888b.      8888888b.          d8888     8888888b.     88888888888         d8888 
+echo d88P  Y88b     888   Y88b        d88888     888   Y88b        888            d88888 
+echo Y88b.          888    888       d88P888     888    888        888           d88P888 
+echo  "Y888b.       888   d88P      d88P 888     888   d88P        888          d88P 888 
+echo     "Y88b.     8888888P"      d88P  888     8888888P"         888         d88P  888 
+echo       "888     888           d88P   888     888 T88b          888        d88P   888 
+echo Y88b  d88P d8b 888     d8b  d8888888888 d8b 888  T88b  d8b    888  d8b  d8888888888 
+echo  "Y8888P"  Y8P 888     Y8P d88P     888 Y8P 888   T88b Y8P    888  Y8P d88P     888 
 echo.
-echo   S.P.A.R.T.A.   R E S U M E   V E R I F I C A T I O N
 echo  ========================================================
 echo.
 
-echo  [SYSTEM CHECK] Cleaning up legacy processes and stale cache...
-taskkill /FI "WINDOWTITLE eq S.P.A.R.T.A.*" /F >nul 2>&1
-taskkill /FI "WINDOWTITLE eq GitReal*" /F >nul 2>&1
+
 if exist "frontend\.next\dev\cache" rmdir /s /q "frontend\.next\dev\cache" >nul 2>&1
 
 echo  [SYSTEM CHECK] Verifying components...
