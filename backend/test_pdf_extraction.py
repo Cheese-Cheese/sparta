@@ -208,6 +208,59 @@ class AnalyzeMultipageTests(unittest.TestCase):
         self.assertEqual(len(paths), 1)
         self.assertFalse(Path(paths[0]).exists())
 
+    def test_embedded_pdf_annotation_github_link_reaches_analyze(self):
+        with pymupdf.open() as doc:
+            page = doc.new_page()
+            page.insert_text((72, 72), 'Experience: Systems Engineer\nSkills: Python\ngithub.com/reader\nProject GitHub')
+            page.insert_link({
+                'kind': pymupdf.LINK_URI,
+                'from': pymupdf.Rect(72, 95, 180, 120),
+                'uri': 'https://github.com/reader/annotated-repo',
+            })
+            document = doc.tobytes()
+
+        def completion(**kwargs):
+            return SimpleNamespace(choices=[SimpleNamespace(finish_reason='stop', message=SimpleNamespace(content=json.dumps(audit_fixture())))])
+
+        fake_client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=Mock(side_effect=completion))))
+        with patch.object(brain, 'validate_is_resume', return_value=(True, '')), patch.object(
+            brain, 'groq_client', fake_client
+        ), patch.object(
+            ingest_github, 'fetch_repo_content', return_value='--- FILE: app.py ---\ndef run(): pass'
+        ) as github:
+            result = self.client.post('/analyze', files={'file': ('resume.pdf', document, 'application/pdf')})
+        self.assertEqual(result.status_code, 200, result.text)
+        data = json.loads(result.json()['data'])
+        github.assert_called_once_with('reader', 'annotated-repo', None)
+        self.assertTrue(data['has_github'])
+        self.assertEqual(data['repo_url'], 'https://github.com/reader/annotated-repo')
+
+    def test_visible_schemeless_github_url_beats_annotation_link(self):
+        with pymupdf.open() as doc:
+            page = doc.new_page()
+            page.insert_text((72, 72), 'Experience: Backend Dev\nSkills: Go\nRepo: github.com/reader/visible-repo')
+            page.insert_link({
+                'kind': pymupdf.LINK_URI,
+                'from': pymupdf.Rect(72, 95, 180, 120),
+                'uri': 'https://github.com/reader/annotated-repo',
+            })
+            document = doc.tobytes()
+
+        def completion(**kwargs):
+            return SimpleNamespace(choices=[SimpleNamespace(finish_reason='stop', message=SimpleNamespace(content=json.dumps(audit_fixture())))])
+
+        fake_client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=Mock(side_effect=completion))))
+        with patch.object(brain, 'validate_is_resume', return_value=(True, '')), patch.object(
+            brain, 'groq_client', fake_client
+        ), patch.object(
+            ingest_github, 'fetch_repo_content', return_value='--- FILE: main.go ---\npackage main'
+        ) as github:
+            result = self.client.post('/analyze', files={'file': ('resume.pdf', document, 'application/pdf')})
+        self.assertEqual(result.status_code, 200, result.text)
+        data = json.loads(result.json()['data'])
+        github.assert_called_once_with('reader', 'visible-repo', None)
+        self.assertEqual(data['repo_url'], 'https://github.com/reader/visible-repo')
+
 
 if __name__ == '__main__':
     unittest.main()

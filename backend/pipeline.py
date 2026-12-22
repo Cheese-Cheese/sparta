@@ -48,9 +48,9 @@ def _extract_page_text(page, nvidia_key: str) -> str:
     encoded = base64.b64encode(image).decode("ascii")
     try:
         response = requests.post(
-            "https://ai.api.nvidia.com/v1/infer/nvidia/nemotron-ocr-v1",
+            "https://ai.api.nvidia.com/v1/cv/nvidia/nemotron-ocr-v1",
             headers={"Authorization": f"Bearer {nvidia_key}", "Accept": "application/json", "Content-Type": "application/json"},
-            json={"input": [{"type": "image_url", "url": f"data:image/png;base64,{encoded}"}], "merge_levels": ["line"]},
+            json={"input": [{"type": "image_url", "url": f"data:image/png;base64,{encoded}"}], "merge_levels": ["paragraph"]},
             timeout=(10, 45),
         )
         if response.status_code != 200:
@@ -107,3 +107,28 @@ def extract_text_intelligently(pdf_path: str, nvidia_key: str, page_number: int 
     if not parts:
         raise ResumeExtractionError("The PDF has no readable resume text.")
     return "\n\n".join(parts)
+
+
+def extract_pdf_links(pdf_path: str) -> list[str]:
+    """Collect unique hyperlink annotation URIs across resume PDF pages."""
+    if not os.path.exists(pdf_path) or os.path.getsize(pdf_path) > MAX_RESUME_BYTES:
+        return []
+    try:
+        with open(pdf_path, "rb") as pdf_file:
+            pdf_bytes = pdf_file.read()
+        with fitz.open(stream=pdf_bytes, filetype="pdf") as document:
+            if not document.is_pdf or document.needs_pass or len(document) > MAX_RESUME_PAGES:
+                return []
+            uris: list[str] = []
+            seen: set[str] = set()
+            for index in range(len(document)):
+                for link in document.load_page(index).get_links():
+                    uri = link.get("uri")
+                    if isinstance(uri, str):
+                        cleaned = uri.strip()
+                        if cleaned and cleaned not in seen:
+                            seen.add(cleaned)
+                            uris.append(cleaned)
+            return uris
+    except (RuntimeError, ValueError, OSError):
+        return []

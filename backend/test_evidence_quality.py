@@ -76,9 +76,10 @@ class ModelContractTests(unittest.TestCase):
         self.assertEqual(validate_audit(json.dumps(data), CODE)['evidence_checks'], [check])
         for change in [{'source_file': 'fake.py'}, {'excerpt': 'return database.save(items)'},
                        {'excerpt': 'sum'}, {'source_file': 'other.py'}]:
-            data['evidence_checks'] = [{**check, **change}]
-            with self.subTest(change=change), self.assertRaises(ModelOutputError):
-                validate_audit(json.dumps(data), CODE + '\n--- FILE: other.py ---\nreturn different_code\n')
+            data['evidence_checks'] = [check, {**check, **change}]
+            with self.subTest(change=change):
+                validated = validate_audit(json.dumps(data), CODE + '\n--- FILE: other.py ---\nreturn different_code\n')
+                self.assertEqual(validated['evidence_checks'], [check])
 
     def test_missing_repository_does_not_generate_a_static_fraud_verdict(self):
         create = Mock(return_value=completion(audit_fixture()))

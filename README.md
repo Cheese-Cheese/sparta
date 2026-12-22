@@ -72,18 +72,19 @@ During navigation from `/` to `/interrogation`, the uploaded PDF is persisted lo
 
 ### GitHub coverage and limits
 
-- Public repositories can be read without a token. A backend `GITHUB_TOKEN` provides authenticated access, subject to its permissions and API limits.
+- Public repositories can be read without a token. A backend `GITHUB_TOKEN` provides authenticated access, subject to its permissions and API limits. If a configured token returns HTTP `401`, the fetcher retries once unauthenticated for public access.
 - GitHub is the only supported code host today. The app does not search all repositories belonging to a profile.
 - A `/tree/...` URL treats the whole suffix as the branch name. Repository subfolder links are not resolved separately.
 - Supported text types include Python, JavaScript, TypeScript, Java, C/C++, C#, Go, Rust, SQL, Markdown, JSON, and notebooks.
-- The scraper skips configured dependency, build, asset, and test directories. It skips individual files larger than 150,000 bytes.
-- Each fetch includes at most 80 files and 50,000 characters. The last included file can be cut short. This is a sample, not a complete repository audit.
+- The scraper skips configured dependency, build, asset, and test directories, lockfiles (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, etc.), minified/source-map assets, `*base64*` blobs, and individual files larger than 150,000 bytes.
+- Files are prioritized by path: core source directories (`src/`, `app/`, `lib/`, `backend/`, `frontend/`, etc.) first, then other code files, `.json` manifests, and `.md` docs.
+- Each fetch includes at most 80 files and **9,000 characters** total (`3,000` chars per code file, `1,200` chars per Markdown file) to stay within Groq `on_demand`'s 8,000 TPM limit on `openai/gpt-oss-120b` alongside the resume and job description. Truncated files are listed in `repository_coverage.truncated_files`. This is a sample, not a complete repository audit.
 - `repository_coverage` reports included paths, skipped-file counts by reason, truncated paths, the selected branch, and the Git tree SHA. Counts cover file blobs in the returned tree, not external dependencies or submodule contents.
 - Coverage is `partial` when any file is skipped or cut short. `complete` means all listed file text fits within the sample limits; it does not prove correctness. Older snapshots without coverage report `unknown`.
 - Requests have a 20-second timeout. An incomplete GitHub file tree, unreadable-only repository, or failed blob request produces an explicit error.
 - Successful repository samples use an in-memory cache with a one-hour lifetime and a 50-entry limit. Branch changes can remain cached until expiry.
 - Interview prompts include at most 60,000 resume characters, 12,000 job-description characters, and 50,000 code characters.
-- Resume URLs must appear in extracted text. Links present only in PDF annotations are not separately collected.
+- Resume URLs can appear either as visible `github.com/owner/repo` text (with or without `https://`) or as embedded PDF hyperlink annotations (`page.get_links()`). Profile-only links are skipped, and the first valid repository URL is selected.
 
 GitHub documents the recursive tree limits and public-access rules in its [Git trees API reference](https://docs.github.com/en/rest/git/trees).
 
@@ -93,7 +94,7 @@ The dashboard shows repository coverage and the reasons for omitted files. That 
 
 Analysis results must contain all four scored sections, ATS metrics, interview metadata, and an `evidence_checks` list. Scores must be finite numbers from 0 to 100. The backend calculates the weighted score itself, including when all section scores are zero.
 
-Each `evidence_checks` item contains a model observation, `source_file`, and `excerpt`. The backend checks that the file exists in the supplied sample and that the quoted text occurs in that file. Whitespace differences are allowed. Invented file paths and unsupported quotes reject the result. The dashboard lets readers expand these source quotes. An empty list means no checked source quotes accompany the analysis.
+Each `evidence_checks` item contains a model observation, `source_file`, and `excerpt`. The backend checks that the file exists in the supplied sample and that the quoted text (at least 12 characters) occurs in that file. Whitespace differences are allowed. Malformed entries, invented file paths, and unverified quotes are logged and dropped rather than rejecting the whole analysis, so every displayed quote matches the sampled source. The dashboard lets readers expand these source quotes. An empty list means no checked source quotes accompany the analysis.
 
 These are quote-consistency checks, not proof that an observation follows from a quote. Repository text cannot establish who wrote code, whether the code runs, or whether claimed production metrics are true. Review those claims independently.
 
@@ -101,7 +102,7 @@ Empty, truncated, filtered, malformed, and structurally invalid AI results produ
 
 Interview reports require a transcript and validate question scores, feedback fields, and suggestion structure. The backend averages only answered questions and chooses the evaluation mode from actual code text. Reports retain up to 60,000 transcript characters and the bounded repository context; they no longer silently cut these inputs at 10,000 and 4,000 characters. Oversized transcripts return an error. The interview screen shows failed reports as unavailable and supports retry with the same transcript, retained while the page remains open.
 
-Resume bullet reconstruction also checks that each original passage occurs in the source resume. Duplicate originals and more than six rewrites are rejected. PDF export still performs its separate unique-match and layout checks. These checks do not verify every fact in generated wording.
+Resume bullet reconstruction also checks that each original passage occurs in the source resume. Duplicate originals and more than six rewrites are rejected. Bullet generation uses `max_completion_tokens=4096` without strict JSON-mode forcing (with optional markdown-fence stripping during parsing) to avoid Groq `400 json_validate_failed` errors under heavy reasoning load. PDF export still performs its separate unique-match and layout checks. These checks do not verify every fact in generated wording.
 
 ## Technology and models
 
@@ -280,7 +281,7 @@ These items are planned, not implemented:
 - [ ] **More code hosts:** Add GitLab, Codeberg, and other Git hosting providers, including Forgejo/Gitea and self-hosted services. Use a shared provider interface for URL parsing, permissions, branches, file trees, and evidence errors.
 - [ ] **JEV follow-up evaluation:** Define JEV's provider/model or evaluation contract, then compare it with the current light-model classifier before replacing it. Add classification and interview-progression regression tests.
 - [ ] **Broader repository evidence:** Support multiple project URLs, explicit repository selection, full-tree pagination, and commit history. Sampling coverage and source-quote consistency checks are implemented; semantic verification remains future work.
-- [ ] **PDF improvements:** Collect embedded repository links, improve font preservation, and preview replacements before download. Multi-page extraction is implemented within the documented limits.
+- [ ] **PDF improvements:** Improve font preservation and preview replacements before download.
 - [ ] **Persistent sessions:** Add authenticated server-side storage, expiry controls, and cross-device recovery for the current caller-owned snapshots. Shared legacy resume state has been removed.
 - [ ] **Speech access:** Replace browser delivery of the configured Deepgram key with scoped temporary access or a server-mediated speech connection.
 - [ ] **Evaluation and CI:** Add optional live integration checks, model-quality datasets, and automated checks in continuous integration.

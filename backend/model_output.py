@@ -1,8 +1,11 @@
 """Check model response contracts without treating generated claims as facts."""
 import json
+import logging
 import math
 import re
 from functools import wraps
+
+logger = logging.getLogger(__name__)
 
 
 class ModelOutputError(ValueError):
@@ -36,8 +39,14 @@ def json_object(text: str) -> dict:
     def reject_constant(value):
         raise ValueError('Non-finite JSON constant')
 
+    cleaned = text.strip() if isinstance(text, str) else text
+    if isinstance(cleaned, str):
+        fenced = re.fullmatch(r'```(?:json)?\s*(.*?)\s*```', cleaned, re.DOTALL | re.IGNORECASE)
+        if fenced:
+            cleaned = fenced.group(1)
+
     try:
-        value = json.loads(text, parse_constant=reject_constant)
+        value = json.loads(cleaned, parse_constant=reject_constant)
     except (TypeError, ValueError) as error:
         raise ModelOutputError('The AI returned invalid JSON. Please retry.') from error
     if not isinstance(value, dict):
@@ -102,12 +111,23 @@ def validate_audit(text: str, code: str) -> dict:
     for index, match in enumerate(matches):
         end = matches[index + 1].start() if index + 1 < len(matches) else len(code)
         sources.setdefault(match.group(1), []).append(normalized(code[match.end():end]))
+    verified_checks = []
     for check in checks:
-        _require(isinstance(check, dict))
-        for key in ('claim', 'source_file', 'excerpt'):
-            _text(check.get(key))
+        if not isinstance(check, dict) or not all(
+            isinstance(check.get(key), str) and bool(check[key].strip())
+            for key in ('claim', 'source_file', 'excerpt')
+        ):
+            logger.warning('Dropping malformed evidence_checks entry: %r', check)
+            continue
         excerpt = normalized(check['excerpt'])
-        _require(len(excerpt) >= 12 and any(excerpt in source for source in sources.get(check['source_file'], [])))
+        if len(excerpt) < 12 or not any(excerpt in source for source in sources.get(check['source_file'], [])):
+            logger.warning(
+                'Dropping unverified evidence_checks entry for %s (len=%d): %.80r',
+                check['source_file'], len(excerpt), check['excerpt'],
+            )
+            continue
+        verified_checks.append(check)
+    data['evidence_checks'] = verified_checks
     # Source quotes support review. They do not establish semantic correctness.
     return data
 

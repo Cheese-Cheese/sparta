@@ -63,9 +63,44 @@ class GitHubIngestionTests(unittest.TestCase):
     def test_http_and_transport_failures_do_not_become_evidence(self):
         for outcome in [response({}, 401), response({}, 403), response({}, 404), requests.Timeout()]:
             with self.subTest(outcome=type(outcome).__name__), patch.object(
+                ingest_github, 'GITHUB_TOKEN', None
+            ), patch.object(
                 ingest_github.requests, 'get', side_effect=[outcome]
             ), self.assertRaises(ingest_github.GitHubFetchError):
                 ingest_github.fetch_repo_content('reader', 'orders')
+
+    def test_401_with_token_retries_unauthenticated_for_public_repo(self):
+        tree = [{'path': 'src/orders.py', 'type': 'blob', 'size': len(CODE), 'sha': 'abc'}]
+        replies = [response({}, 401), response({'default_branch': 'main'}), response({'tree': tree}), blob()]
+        seen_headers = []
+
+        def fake_get(url, headers=None, timeout=None):
+            seen_headers.append(dict(headers or {}))
+            return replies.pop(0)
+
+        with patch.object(ingest_github, 'GITHUB_TOKEN', 'expired-token'), patch.object(
+            ingest_github.requests, 'get', side_effect=fake_get
+        ):
+            result = ingest_github.fetch_repo_content('reader', 'orders')
+            self.assertEqual(ingest_github.GITHUB_TOKEN, 'expired-token')
+        self.assertIn('--- FILE: src/orders.py ---', result)
+        self.assertEqual(len(seen_headers), 4)
+        self.assertEqual(seen_headers[0]['Authorization'], 'Bearer expired-token')
+        for hdrs in seen_headers[1:]:
+            self.assertNotIn('Authorization', hdrs)
+
+    def test_401_with_token_fails_if_unauthenticated_retry_fails_and_403_does_not_retry(self):
+        with patch.object(ingest_github, 'GITHUB_TOKEN', 'expired-token'), patch.object(
+            ingest_github.requests, 'get', side_effect=[response({}, 401), response({}, 404)]
+        ) as get, self.assertRaisesRegex(ingest_github.GitHubFetchError, 'HTTP 404'):
+            ingest_github.fetch_repo_content('reader', 'private-repo')
+        self.assertEqual(get.call_count, 2)
+
+        with patch.object(ingest_github, 'GITHUB_TOKEN', 'expired-token'), patch.object(
+            ingest_github.requests, 'get', side_effect=[response({}, 403)]
+        ) as get, self.assertRaisesRegex(ingest_github.GitHubFetchError, 'HTTP 403'):
+            ingest_github.fetch_repo_content('reader', 'rate-limited')
+        self.assertEqual(get.call_count, 1)
 
     def test_empty_binary_and_truncated_results_are_explicit(self):
         cases = [
@@ -101,6 +136,35 @@ class GitHubIngestionTests(unittest.TestCase):
                 ingest_github.GitHubFetchError
             ):
                 ingest_github.fetch_repo_content('reader', 'orders')
+
+    def test_lockfiles_and_base64_blobs_are_skipped_and_src_is_prioritized(self):
+        tree = [
+            {'path': 'README.md', 'type': 'blob', 'size': 4000, 'sha': 'readme'},
+            {'path': 'package-lock.json', 'type': 'blob', 'size': 30000, 'sha': 'lock'},
+            {'path': 'package.json', 'type': 'blob', 'size': 500, 'sha': 'pkg'},
+            {'path': 'src/font-base64.ts', 'type': 'blob', 'size': 20000, 'sha': 'b64'},
+            {'path': 'src/engine.ts', 'type': 'blob', 'size': 50, 'sha': 'eng'},
+            {'path': 'preview/demo.ts', 'type': 'blob', 'size': 50, 'sha': 'demo'},
+        ]
+        blobs_by_sha = {
+            'eng': blob('export const engine = true;'),
+            'demo': blob('export const demo = true;'),
+            'pkg': blob('{"name": "demo"}'),
+            'readme': blob('R' * 3000),
+        }
+
+        def fake_get(url, headers=None, timeout=None):
+            if '/git/trees/' in url:
+                return response({'tree': tree})
+            sha = url.rsplit('/', 1)[-1]
+            return blobs_by_sha[sha]
+
+        with patch.object(ingest_github.requests, 'get', side_effect=fake_get):
+            sample = ingest_github.fetch_repo_content('reader', 'orders', 'main')
+        self.assertEqual(sample.coverage['included_files'], ['src/engine.ts', 'preview/demo.ts', 'package.json', 'README.md'])
+        self.assertEqual(sample.coverage['omitted']['unsupported_type'], 2)
+        self.assertIn('README.md', sample.coverage['truncated_files'])
+        self.assertLessEqual(len(sample), ingest_github.MAX_CONTEXT_CHARS)
 
 
 class InterviewContextTests(unittest.TestCase):

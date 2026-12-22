@@ -54,7 +54,7 @@ import ingest_github
 import brain
 
 # --- NEW: S.P.A.R.T.A. HYBRID ENGINE IMPORTS ---
-from pipeline import extract_text_intelligently, ResumeExtractionError
+from pipeline import extract_text_intelligently, extract_pdf_links, ResumeExtractionError
 from resume_limits import MAX_RESUME_BYTES, MAX_RESUME_CHARS
 from analysis_context import parse_analysis_context
 from resume_pdf import replace_resume_bullets
@@ -71,6 +71,7 @@ app = FastAPI()
 
 @app.exception_handler(ModelOutputError)
 async def model_output_error_handler(request, error):
+    logger.warning('ModelOutputError on %s: %s (cause=%r)', request.url.path, error, error.__cause__)
     return JSONResponse(status_code=502, content={'detail': str(error)})
 
 app.add_middleware(
@@ -163,6 +164,20 @@ def extract_github_details(url):
         return None, None, None
     branch = unquote('/'.join(parts[3:])) if len(parts) > 3 and parts[2] == 'tree' else None
     return owner, repo, branch
+
+
+def find_resume_github_url(resume_text: str, pdf_links: Optional[List[str]] = None) -> Optional[str]:
+    """Pick the first valid GitHub repository URL from visible text, then PDF link annotations."""
+    candidates = list(
+        re.findall(r'(?<![\w.-])(?:https?://)?(?:www\.)?github\.com/[^\s<>\"\)]+', resume_text or '', re.IGNORECASE)
+    )
+    if pdf_links:
+        candidates.extend(pdf_links)
+    for raw in candidates:
+        candidate = raw.strip().rstrip('.,;:)')
+        if all(extract_github_details(candidate)[:2]):
+            return candidate if '://' in candidate else f'https://{candidate}'
+    return None
 
 @app.get("/")
 def health_check():
@@ -318,12 +333,7 @@ async def analyze_portfolio(
         target_url = github_url if github_url and github_url != "null" and github_url.strip() else None
 
         if not target_url:
-            import re
-            for candidate in re.findall(r'https?://(?:www\.)?github\.com/[^\s<>\"\)]+', resume_text):
-                candidate = candidate.rstrip('.,;')
-                if all(extract_github_details(candidate)[:2]):
-                    target_url = candidate
-                    break
+            target_url = find_resume_github_url(resume_text, extract_pdf_links(temp_filename))
 
         if target_url:
             print(f"   🎯 Using selected project URL: {target_url}")

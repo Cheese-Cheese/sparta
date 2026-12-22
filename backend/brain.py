@@ -409,7 +409,7 @@ aligning relevant phrasing with the target job description without fabricating u
             {"role": "user", "content": "\n\n".join(user_sections)},
         ],
         temperature=0.2,
-        response_format={"type": "json_object"},
+        max_completion_tokens=4096,
     )
     result = json_object(completion_text(completion))
     bullets = result.get("bullets") if isinstance(result, dict) else None
